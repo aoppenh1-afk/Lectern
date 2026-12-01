@@ -8,7 +8,7 @@ private final class CanvasResourceURLProtocol: URLProtocol, @unchecked Sendable 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        Task.detached { [request] in
+        Task.detached { @Sendable [self, request] in
             do {
                 guard let handler = Self.handler else { throw URLError(.badServerResponse) }
                 let (response, data) = try handler(request)
