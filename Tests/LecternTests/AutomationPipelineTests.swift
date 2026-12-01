@@ -221,6 +221,37 @@ struct AutomationPipelineTests {
         #expect(try container.mainContext.fetch(FetchDescriptor<ShiurAutomationItem>()).count == 1)
     }
 
+    @Test func individualTranscriptImportSavesTimedTextWithoutAudio() async throws {
+        let container = try container()
+        let course = Course(name: "Fixture", colorHex: "#000000")
+        container.mainContext.insert(course)
+        try container.mainContext.save()
+        let service = service(container, provider: transcriptProvider())
+        let item = RemoteShiurItem(
+            shiurID: "1083921", title: "Individual shiur",
+            enclosureURL: URL(string: "https://example.test/audio.mp3")
+        )
+
+        let lecture = try await service.importShiur(
+            item, into: course, transcriptOnly: true, autoGenerateNotes: false
+        )
+
+        #expect(lecture.hasCompletedRawTranscript)
+        #expect(lecture.artifact(of: .rawTranscript)?.content == "[00:03] Good evening.\n\n[00:07] שלום וברכה")
+        #expect(lecture.recording == nil)
+        #expect(lecture.course == course)
+        #expect(lecture.sourceSubscriptionID == nil)
+        let job = try #require(container.mainContext.fetch(FetchDescriptor<ShiurAutomationItem>()).first)
+        #expect(job.transcriptOnly == true)
+        #expect(job.state == .complete)
+    }
+
+    private func transcriptProvider() -> YUTorahSourceProvider {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TranscriptSubscriptionFixture.self]
+        return YUTorahSourceProvider(session: URLSession(configuration: configuration))
+    }
+
     @Test(arguments: [false, true])
     func transcriptOnlySubscriptionImportsTimedTextWithoutAudio(generateNotes: Bool) async throws {
         let container = try container()
@@ -237,10 +268,7 @@ struct AutomationPipelineTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         // An unknown profile confirms the notes stage was reached without launching an agent.
         defaults.set("missing-agent", forKey: "generation.agentID")
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [TranscriptSubscriptionFixture.self]
-        let provider = YUTorahSourceProvider(session: URLSession(configuration: configuration))
-        let service = service(container, generationDefaults: defaults, provider: provider)
+        let service = service(container, generationDefaults: defaults, provider: transcriptProvider())
         await service.checkSubscription(sub, ignoreDue: true)
 
         let lecture = try #require(service.findExistingLecture(shiurID: "1083921"))
