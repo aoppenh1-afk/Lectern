@@ -136,6 +136,7 @@ final class ShiurAutomationService {
                         try? JSONEncoder().encode($0.persistentModelID)
                     },
                     language: subscription.language,
+                    transcriptOnly: subscription.transcriptOnly == true,
                     autoTranscribe: subscription.autoTranscribe,
                     autoGenerateNotes: subscription.autoGenerateNotes
                 )
@@ -192,9 +193,8 @@ final class ShiurAutomationService {
             item.targetCourseIDData = try? JSONEncoder().encode(targetCourse.persistentModelID)
         }
         let course = targetCourse ?? resolvedCourse(for: item)
-        if item.state == .imported ||
-            ((item.state == .discovered || item.state == .downloading) && findExistingLecture(shiurID: item.shiurID) != nil) {
-            item.state = item.autoTranscribe ? .waitingForTranscription : .complete
+        if item.state == .imported {
+            item.state = postImportState(for: item, lecture: findExistingLecture(shiurID: item.shiurID))
             item.stateMessage = nil
             try? modelContainer.mainContext.save()
         }
@@ -334,10 +334,8 @@ final class ShiurAutomationService {
 
     // MARK: - Download + Import Stage
 
-    /// Downloads remote audio and creates the Lecture placecard.
+    /// Imports the selected source and creates the lecture.
     /// Caller must hold `activeSourceKeys` for `item.sourceKey`.
-    /// On success sets item to `.waitingForTranscription`/`.complete` and returns the Lecture.
-    /// On failure marks item `.failed` and throws the underlying error.
     private func downloadAndImportLecture(
         for item: ShiurAutomationItem,
         course: Course?,
@@ -345,7 +343,7 @@ final class ShiurAutomationService {
     ) async throws -> Lecture {
         // Race: lecture appeared while waiting on activeSourceKeys.
         if let existing = findExistingLecture(shiurID: item.shiurID) {
-            item.state = item.autoTranscribe ? .waitingForTranscription : .complete
+            item.state = postImportState(for: item, lecture: existing)
             item.stateMessage = nil
             try? modelContainer.mainContext.save()
             return existing
@@ -356,6 +354,52 @@ final class ShiurAutomationService {
         item.downloadAttempts += 1
         try? modelContainer.mainContext.save()
 
+        let metadata = LectureImportService.ImportMetadata(
+            title: item.title,
+            course: course,
+            language: item.language,
+            capturedAt: item.publicationDate,
+            sourceProviderRaw: "yutorah",
+            sourceKey: item.sourceKey,
+            sourcePageURL: item.pageURLString,
+            sourceMediaURL: item.mediaURLString,
+            sourceTeacherName: item.teacherName,
+            sourceSeriesName: item.seriesName,
+            sourceSubscriptionID: item.subscriptionID
+        )
+
+        let lecture: Lecture
+        if item.transcriptOnly == true {
+            do {
+                let segments = try await provider.fetchTranscript(shiurID: item.shiurID)
+                lecture = try importService.importTranscript(segments, metadata: metadata, duration: item.duration)
+            } catch {
+                item.state = .failed
+                item.stateMessage = "Transcript import failed: \(error.localizedDescription)"
+                try? modelContainer.mainContext.save()
+                throw error
+            }
+        } else {
+            lecture = try await downloadAndImportAudio(for: item, remoteItem: remoteItem, metadata: metadata)
+        }
+
+        if let subID = item.subscriptionID,
+           let sub = findSubscription(id: subID) {
+            sub.lastImportedAt = Date()
+            sub.lastImportedTitle = item.title
+            sub.importedCount += 1
+        }
+
+        item.state = postImportState(for: item, lecture: lecture)
+        try? modelContainer.mainContext.save()
+        return lecture
+    }
+
+    private func downloadAndImportAudio(
+        for item: ShiurAutomationItem,
+        remoteItem: RemoteShiurItem,
+        metadata: LectureImportService.ImportMetadata
+    ) async throws -> Lecture {
         let mediaURL: URL
         do {
             mediaURL = try await provider.resolveMediaURL(for: remoteItem)
@@ -379,25 +423,10 @@ final class ShiurAutomationService {
             throw error
         }
 
-        let lecture: Lecture
+        var metadata = metadata
+        metadata.sourceMediaURL = mediaURL.absoluteString
         do {
-            lecture = try importService.importAudio(
-                from: downloadedFile,
-                metadata: .init(
-                    title: item.title,
-                    course: course,
-                    language: item.language,
-                    capturedAt: item.publicationDate,
-                    sourceProviderRaw: "yutorah",
-                    sourceKey: item.sourceKey,
-                    sourcePageURL: item.pageURLString,
-                    sourceMediaURL: mediaURL.absoluteString,
-                    sourceTeacherName: item.teacherName,
-                    sourceSeriesName: item.seriesName,
-                    sourceSubscriptionID: item.subscriptionID
-                ),
-                moveSource: true
-            )
+            return try importService.importAudio(from: downloadedFile, metadata: metadata, moveSource: true)
         } catch {
             try? FileManager.default.removeItem(at: downloadedFile)
             item.state = .failed
@@ -405,17 +434,13 @@ final class ShiurAutomationService {
             try? modelContainer.mainContext.save()
             throw error
         }
+    }
 
-        if let subID = item.subscriptionID,
-           let sub = findSubscription(id: subID) {
-            sub.lastImportedAt = Date()
-            sub.lastImportedTitle = item.title
-            sub.importedCount += 1
+    private func postImportState(for item: ShiurAutomationItem, lecture: Lecture?) -> ShiurAutomationState {
+        if item.transcriptOnly == true {
+            return item.autoGenerateNotes && lecture?.hasCompletedRawTranscript == true ? .waitingForNotes : .complete
         }
-
-        item.state = item.autoTranscribe ? .waitingForTranscription : .complete
-        try? modelContainer.mainContext.save()
-        return lecture
+        return item.autoTranscribe ? .waitingForTranscription : .complete
     }
 
     func retryItem(_ item: ShiurAutomationItem) async {
@@ -424,7 +449,7 @@ final class ShiurAutomationService {
             if lecture.hasCompletedRawTranscript {
                 item.state = item.autoGenerateNotes ? .waitingForNotes : .complete
             } else {
-                item.state = item.autoTranscribe ? .waitingForTranscription : .complete
+                item.state = postImportState(for: item, lecture: lecture)
             }
         } else {
             item.state = .discovered

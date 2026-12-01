@@ -108,28 +108,15 @@ final class LectureImportService {
             ?? Date()
         let localImportTime = Date()
 
-        let course = metadata.course
-        let title = metadata.title ?? sourceURL.deletingPathExtension().lastPathComponent
-        let language = metadata.language ?? course?.language ?? .english
-
         let context = modelContainer.mainContext
-        let lecture = Lecture(
-            title: title,
+        let lecture = makeLecture(
+            metadata: metadata,
+            title: metadata.title ?? sourceURL.deletingPathExtension().lastPathComponent,
             capturedAt: capturedAt,
             duration: duration,
             status: .recorded,
-            language: language
+            importedAt: localImportTime
         )
-        lecture.course = course
-        lecture.sourceProviderRaw = metadata.sourceProviderRaw
-        lecture.sourceKey = metadata.sourceKey
-        lecture.sourcePageURL = metadata.sourcePageURL
-        lecture.sourceMediaURL = metadata.sourceMediaURL
-        lecture.sourceTeacherName = metadata.sourceTeacherName
-        lecture.sourceSeriesName = metadata.sourceSeriesName
-        lecture.sourceImportedAt = localImportTime
-        lecture.sourceSubscriptionID = metadata.sourceSubscriptionID
-
         lecture.recording = Recording(
             filePath: destinationURL.path,
             sampleRate: actualSampleRate,
@@ -141,6 +128,64 @@ final class LectureImportService {
         recordingLedger.reclaim(filePath: destinationURL.path)
         try? context.save()
 
+        return lecture
+    }
+
+    func importTranscript(
+        _ segments: [TranscriptSegment],
+        metadata: ImportMetadata,
+        duration: TimeInterval?
+    ) throws -> Lecture {
+        let markdown = TranscriptionService.markdown(from: segments)
+        guard !markdown.isEmpty else { throw CaptureError.importFailed("The transcript is empty.") }
+
+        let lecture = makeLecture(
+            metadata: metadata,
+            title: metadata.title ?? "Untitled Lecture",
+            capturedAt: metadata.capturedAt ?? Date(),
+            duration: duration ?? segments.map(\.endSeconds).max() ?? 0,
+            status: .ready,
+            importedAt: Date()
+        )
+        let transcript = Artifact(kind: .rawTranscript, content: markdown, modelInfo: lecture.sourceProviderName ?? "Imported")
+        lecture.artifacts.append(transcript)
+        lecture.transcriptCompletedAt = transcript.generatedAt
+
+        let context = modelContainer.mainContext
+        context.insert(lecture)
+        do {
+            try context.save()
+        } catch {
+            context.delete(lecture)
+            throw error
+        }
+        return lecture
+    }
+
+    private func makeLecture(
+        metadata: ImportMetadata,
+        title: String,
+        capturedAt: Date,
+        duration: TimeInterval,
+        status: LectureStatus,
+        importedAt: Date
+    ) -> Lecture {
+        let lecture = Lecture(
+            title: title,
+            capturedAt: capturedAt,
+            duration: duration,
+            status: status,
+            language: metadata.language ?? metadata.course?.language ?? .english
+        )
+        lecture.course = metadata.course
+        lecture.sourceProviderRaw = metadata.sourceProviderRaw
+        lecture.sourceKey = metadata.sourceKey
+        lecture.sourcePageURL = metadata.sourcePageURL
+        lecture.sourceMediaURL = metadata.sourceMediaURL
+        lecture.sourceTeacherName = metadata.sourceTeacherName
+        lecture.sourceSeriesName = metadata.sourceSeriesName
+        lecture.sourceImportedAt = importedAt
+        lecture.sourceSubscriptionID = metadata.sourceSubscriptionID
         return lecture
     }
 

@@ -18,7 +18,7 @@ enum ShiurAutomationState: String, Codable, CaseIterable, Identifiable, Sendable
     var displayName: String {
         switch self {
         case .discovered: return "Discovered"
-        case .downloading: return "Downloading audio"
+        case .downloading: return "Downloading"
         case .imported: return "Audio imported"
         case .waitingForTranscription: return "Queued for transcription"
         case .transcribing: return "Transcribing"
@@ -57,6 +57,7 @@ final class ShiurAutomationItem {
     var lecturePersistentIDData: Data?
     var targetCourseIDData: Data?
     private var languageRaw: String
+    var transcriptOnly: Bool?
     var autoTranscribe: Bool
     var autoGenerateNotes: Bool
     var downloadAttempts: Int
@@ -81,6 +82,7 @@ final class ShiurAutomationItem {
         lecturePersistentIDData: Data? = nil,
         targetCourseIDData: Data? = nil,
         language: LectureLanguage = .hebrewEnglish,
+        transcriptOnly: Bool = false,
         autoTranscribe: Bool = true,
         autoGenerateNotes: Bool = true,
         downloadAttempts: Int = 0,
@@ -104,6 +106,7 @@ final class ShiurAutomationItem {
         self.lecturePersistentIDData = lecturePersistentIDData
         self.targetCourseIDData = targetCourseIDData
         self.languageRaw = language.rawValue
+        self.transcriptOnly = transcriptOnly
         self.autoTranscribe = autoTranscribe
         self.autoGenerateNotes = autoGenerateNotes
         self.downloadAttempts = downloadAttempts

@@ -256,4 +256,57 @@ final class YUTorahSourceProvider: ShiurSourceProvider, @unchecked Sendable {
     func resolveMediaURL(for item: RemoteShiurItem) async throws -> URL {
         try await mediaResolver.resolveMediaURL(for: item)
     }
+
+    func fetchTranscript(shiurID: String) async throws -> [TranscriptSegment] {
+        guard let id = Int(shiurID), id > 0 else { throw URLError(.badURL) }
+        let url = URL(string: "https://api.yutorah.org/transcriptions/shiur/\(id)/vtt")!
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        if http.statusCode == 404 || http.statusCode == 204 { throw TranscriptError.unavailable }
+        guard http.statusCode == 200, http.mimeType == "text/vtt",
+              let vtt = String(data: data, encoding: .utf8), vtt.hasPrefix("WEBVTT") else {
+            throw URLError(.badServerResponse)
+        }
+
+        let segments = Self.transcriptSegments(from: vtt)
+        guard !segments.isEmpty else { throw TranscriptError.unavailable }
+        return segments
+    }
+
+    private enum TranscriptError: LocalizedError {
+        case unavailable
+
+        var errorDescription: String? {
+            "YU Torah hasn't published a transcript for this shiur yet. Try again later."
+        }
+    }
+
+    private static func transcriptSegments(from vtt: String) -> [TranscriptSegment] {
+        let normalized = vtt.replacingOccurrences(of: "\r\n", with: "\n")
+        let blocks = normalized.components(separatedBy: "\n\n")
+        return blocks.dropFirst().compactMap { block in
+            let lines = block.split(separator: "\n")
+            guard let first = lines.first else { return nil }
+            // The server adds a cue ID before each timing line.
+            let timingIndex = first.contains(" --> ") ? 0 : 1
+            guard lines.count > timingIndex + 1 else { return nil }
+            let times = lines[timingIndex].components(separatedBy: " --> ")
+            guard times.count == 2,
+                  let start = vttSeconds(times[0]), let end = vttSeconds(times[1]),
+                  end >= start else { return nil }
+            let text = lines.dropFirst(timingIndex + 1).joined(separator: " ")
+                .trimmingCharacters(in: .whitespaces)
+            guard !text.isEmpty else { return nil }
+            return TranscriptSegment(startSeconds: start, endSeconds: end, text: text)
+        }
+    }
+
+    private static func vttSeconds(_ timestamp: String) -> Double? {
+        let parts = timestamp.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 3, let hours = UInt32(parts[0]),
+              let minutes = UInt8(parts[1]), minutes < 60,
+              let seconds = Double(parts[2]), seconds >= 0, seconds < 60 else { return nil }
+        return Double(hours) * 3600 + Double(minutes) * 60 + seconds
+    }
 }
