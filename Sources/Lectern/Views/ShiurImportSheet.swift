@@ -13,6 +13,7 @@ struct ShiurImportSheet: View {
 
     @State private var selectedCourseID: PersistentIdentifier? = nil
     @State private var selectedLanguage: LectureLanguage = .hebrewEnglish
+    @State private var transcriptOnly = false
     @State private var autoTranscribe: Bool = true
     @State private var autoGenerateNotes: Bool = true
     @State private var isImporting = false
@@ -163,10 +164,31 @@ struct ShiurImportSheet: View {
 
             Divider()
 
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Audio language")
+            HStack {
+                Text("Import format")
                     .font(.system(size: 12.5, weight: .medium))
-                Picker("Audio language", selection: $selectedLanguage) {
+                Spacer()
+                Picker("Import format", selection: $transcriptOnly) {
+                    Text("Audio").tag(false)
+                    Text("Transcript only").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 200)
+                .onChange(of: transcriptOnly) { _, onlyTranscript in
+                    if !onlyTranscript && autoGenerateNotes {
+                        autoTranscribe = true
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 8) {
+                let languageLabel = transcriptOnly ? "Shiur language" : "Audio language"
+                Text(languageLabel)
+                    .font(.system(size: 12.5, weight: .medium))
+                Picker(languageLabel, selection: $selectedLanguage) {
                     Text("English").tag(LectureLanguage.english)
                     Text("English + Hebrew").tag(LectureLanguage.hebrewEnglish)
                 }
@@ -175,13 +197,15 @@ struct ShiurImportSheet: View {
                 .frame(maxWidth: .infinity)
             }
 
-            Divider()
+            if !transcriptOnly {
+                Divider()
 
-            Toggle(isOn: $autoTranscribe) {
-                Text("Automatically transcribe")
-                    .font(.system(size: 12.5, weight: .medium))
+                Toggle(isOn: $autoTranscribe) {
+                    Text("Automatically transcribe")
+                        .font(.system(size: 12.5, weight: .medium))
+                }
+                .toggleStyle(.switch)
             }
-            .toggleStyle(.switch)
 
             Divider()
 
@@ -191,7 +215,7 @@ struct ShiurImportSheet: View {
             }
             .toggleStyle(.switch)
             .onChange(of: autoGenerateNotes) { _, enabled in
-                if enabled && !autoTranscribe {
+                if enabled && !transcriptOnly && !autoTranscribe {
                     autoTranscribe = true
                 }
             }
@@ -229,6 +253,7 @@ struct ShiurImportSheet: View {
                     item,
                     into: selectedCourse,
                     language: selectedLanguage,
+                    transcriptOnly: transcriptOnly,
                     autoTranscribe: autoTranscribe,
                     autoGenerateNotes: autoGenerateNotes
                 )

@@ -484,6 +484,7 @@ final class ShiurAutomationService {
         _ remoteItem: RemoteShiurItem,
         into course: Course?,
         language: LectureLanguage = .hebrewEnglish,
+        transcriptOnly: Bool = false,
         autoTranscribe: Bool = true,
         autoGenerateNotes: Bool = true
     ) async throws -> Lecture {
@@ -505,6 +506,7 @@ final class ShiurAutomationService {
             duration: remoteItem.duration,
             state: .discovered,
             language: language,
+            transcriptOnly: transcriptOnly,
             autoTranscribe: autoTranscribe,
             autoGenerateNotes: autoGenerateNotes
         )
