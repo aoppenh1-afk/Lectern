@@ -1074,7 +1074,9 @@ struct TranscriptView: View {
 
             if !playable {
                 HStack {
-                    Label("The recording was removed to save space, so timestamps no longer play audio.",
+                    Label(lecture.recording == nil
+                          ? "This lecture has no audio."
+                          : "The recording was removed to save space, so timestamps no longer play audio.",
                           systemImage: "waveform.slash")
                         .font(.system(size: 11))
                         .foregroundStyle(.tertiary)
@@ -1082,7 +1084,7 @@ struct TranscriptView: View {
                     Spacer()
 
                     if lecture.sourceMediaURL != nil || lecture.sourcePageURL != nil {
-                        Button("Redownload Audio") {
+                        Button(lecture.recording == nil ? "Download Audio" : "Redownload Audio") {
                             Task {
                                 try? await automationService.redownloadAudio(for: lecture)
                             }

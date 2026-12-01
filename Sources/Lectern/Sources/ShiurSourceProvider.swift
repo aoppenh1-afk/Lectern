@@ -9,4 +9,5 @@ protocol ShiurSourceProvider: Sendable {
     func resolveSharedURL(_ url: URL) async throws -> ShiurDiscoveryResult
     func fetchFeed(url: URL, eTag: String?, lastModified: String?, maxResults: Int) async throws -> FeedFetchResult
     func resolveMediaURL(for item: RemoteShiurItem) async throws -> URL
+    func fetchTranscript(shiurID: String) async throws -> [TranscriptSegment]
 }

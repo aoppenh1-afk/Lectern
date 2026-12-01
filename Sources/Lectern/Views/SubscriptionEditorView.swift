@@ -28,6 +28,7 @@ struct SubscriptionEditorView: View {
     @State private var selectedCourseID: PersistentIdentifier? = nil
     @State private var selectedLanguage: LectureLanguage = .hebrewEnglish
     @State private var importBaselineFutureOnly: Bool = true
+    @State private var transcriptOnly = false
     @State private var autoTranscribe: Bool = true
     @State private var autoGenerateNotes: Bool = true
     @State private var launchAtLogin: Bool = LaunchAtLoginManager.shared.isEnabled
@@ -111,6 +112,7 @@ struct SubscriptionEditorView: View {
                 }
                 selectedCourseID = existing.course?.persistentModelID
                 selectedLanguage = existing.language
+                transcriptOnly = existing.transcriptOnly == true
                 autoTranscribe = existing.autoTranscribe
                 autoGenerateNotes = existing.autoGenerateNotes
             }
@@ -169,7 +171,7 @@ struct SubscriptionEditorView: View {
                 .font(.system(size: 20, weight: .bold, design: .serif))
                 .foregroundStyle(LecternTheme.ink)
 
-            Text("Automatically import new shiurim, transcribe, and generate study materials.")
+            Text("Lectern checks this source for new shiurim.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         }
@@ -303,9 +305,28 @@ struct SubscriptionEditorView: View {
 
             Divider()
 
-            // Language
             HStack {
-                Text("Audio language")
+                Text("Import format")
+                    .font(.system(size: 12.5, weight: .medium))
+                Spacer()
+                Picker("Import format", selection: $transcriptOnly) {
+                    Text("Audio").tag(false)
+                    Text("Transcript only").tag(true)
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                .frame(width: 200)
+                .onChange(of: transcriptOnly) { _, onlyTranscript in
+                    if !onlyTranscript && autoGenerateNotes {
+                        autoTranscribe = true
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Text(transcriptOnly ? "Shiur language" : "Audio language")
                     .font(.system(size: 12.5, weight: .medium))
                 Spacer()
                 Picker("", selection: $selectedLanguage) {
@@ -326,33 +347,34 @@ struct SubscriptionEditorView: View {
 
                     Picker("", selection: $importBaselineFutureOnly) {
                         Text("Start with new shiurim from now on").tag(true)
-                        Text("Import currently visible recent shiurim (\(previewItems.count))").tag(false)
+                        Text("Import recent shiurim").tag(false)
                     }
                     .pickerStyle(.radioGroup)
                     .font(.system(size: 11.5))
                 }
             }
 
-            Divider()
+            if !transcriptOnly {
+                Divider()
 
-            // Auto-transcribe
-            VStack(alignment: .leading, spacing: 4) {
-                Toggle(isOn: $autoTranscribe) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Automatically transcribe")
-                            .font(.system(size: 12.5, weight: .medium))
-                        Text("Transcriber: \(transcriberSummary)")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $autoTranscribe) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Automatically transcribe")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Text("Transcriber: \(transcriberSummary)")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                }
-                .toggleStyle(.switch)
+                    .toggleStyle(.switch)
 
-                if autoTranscribe && transcriptionPreferences.source == .askEachTime {
-                    Label("Unattended transcription requires a default transcriber. Set one in Settings › Transcription.", systemImage: "exclamationmark.triangle")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(LecternTheme.warningTint)
-                        .padding(.top, 2)
+                    if autoTranscribe && transcriptionPreferences.source == .askEachTime {
+                        Label("Unattended transcription requires a default transcriber. Set one in Settings › Transcription.", systemImage: "exclamationmark.triangle")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(LecternTheme.warningTint)
+                            .padding(.top, 2)
+                    }
                 }
             }
 
@@ -370,7 +392,7 @@ struct SubscriptionEditorView: View {
             }
             .toggleStyle(.switch)
             .onChange(of: autoGenerateNotes) { _, enabled in
-                if enabled && !autoTranscribe {
+                if enabled && !transcriptOnly && !autoTranscribe {
                     autoTranscribe = true
                 }
             }
@@ -433,6 +455,7 @@ struct SubscriptionEditorView: View {
             existing.intervalHours = intervalHours
             existing.course = selectedCourse
             existing.language = selectedLanguage
+            existing.transcriptOnly = transcriptOnly
             existing.autoTranscribe = autoTranscribe
             existing.autoGenerateNotes = autoGenerateNotes
         } else {
@@ -447,6 +470,7 @@ struct SubscriptionEditorView: View {
                 intervalHours: intervalHours,
                 course: selectedCourse,
                 language: selectedLanguage,
+                transcriptOnly: transcriptOnly,
                 autoTranscribe: autoTranscribe,
                 autoGenerateNotes: autoGenerateNotes,
                 baselineFutureOnly: importBaselineFutureOnly,

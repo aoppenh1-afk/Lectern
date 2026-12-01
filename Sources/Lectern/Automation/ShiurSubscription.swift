@@ -58,6 +58,7 @@ final class ShiurSubscription {
     var intervalHours: Int
     var course: Course?
     private var languageRaw: String
+    var transcriptOnly: Bool?
     var autoTranscribe: Bool
     var autoGenerateNotes: Bool
     var baselineFutureOnly: Bool?
@@ -84,6 +85,7 @@ final class ShiurSubscription {
         intervalHours: Int = 24,
         course: Course? = nil,
         language: LectureLanguage = .hebrewEnglish,
+        transcriptOnly: Bool = false,
         autoTranscribe: Bool = true,
         autoGenerateNotes: Bool = true,
         baselineFutureOnly: Bool = true,
@@ -109,6 +111,7 @@ final class ShiurSubscription {
         self.intervalHours = intervalHours
         self.course = course
         self.languageRaw = language.rawValue
+        self.transcriptOnly = transcriptOnly
         self.autoTranscribe = autoTranscribe
         self.autoGenerateNotes = autoGenerateNotes
         self.baselineFutureOnly = baselineFutureOnly

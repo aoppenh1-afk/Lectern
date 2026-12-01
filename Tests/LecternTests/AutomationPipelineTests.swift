@@ -29,6 +29,9 @@ struct AutomationPipelineTests {
             try await onResolve?()
             throw URLError(.notConnectedToInternet)
         }
+        func fetchTranscript(shiurID: String) async throws -> [TranscriptSegment] {
+            throw URLError(.unsupportedURL)
+        }
     }
 
     private func container() throws -> ModelContainer {
@@ -36,14 +39,20 @@ struct AutomationPipelineTests {
                            configurations: ModelConfiguration(isStoredInMemoryOnly: true))
     }
 
-    private func service(_ container: ModelContainer, batches: [[RemoteShiurItem]], generationDefaults: UserDefaults = .standard, onResolve: (@MainActor @Sendable () throws -> Void)? = nil) -> ShiurAutomationService {
+    private func service(
+        _ container: ModelContainer,
+        batches: [[RemoteShiurItem]] = [],
+        generationDefaults: UserDefaults = .standard,
+        provider: (any ShiurSourceProvider)? = nil,
+        onResolve: (@MainActor @Sendable () throws -> Void)? = nil
+    ) -> ShiurAutomationService {
         let suite = "LecternAudit-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
         let preferences = TranscriptionPreferences(defaults: defaults)
         preferences.source = .external
         return ShiurAutomationService(
-            modelContainer: container, provider: FeedProvider(batches, onResolve: onResolve),
+            modelContainer: container, provider: provider ?? FeedProvider(batches, onResolve: onResolve),
             transcriptionService: TranscriptionService(modelContainer: container, preferences: preferences, completionNotifier: SilentNotifier()),
             transcriptionPreferences: preferences,
             generationService: GenerationService(modelContainer: container, completionNotifier: SilentNotifier()),
@@ -212,6 +221,57 @@ struct AutomationPipelineTests {
         #expect(try container.mainContext.fetch(FetchDescriptor<ShiurAutomationItem>()).count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func transcriptOnlySubscriptionImportsTimedTextWithoutAudio(generateNotes: Bool) async throws {
+        let container = try container()
+        let course = Course(name: "Fixture", colorHex: "#000000")
+        container.mainContext.insert(course)
+        let sub = subscription(container, backlog: true)
+        sub.course = course
+        sub.transcriptOnly = true
+        sub.autoTranscribe = true
+        sub.autoGenerateNotes = generateNotes
+
+        let suite = "TranscriptImport-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        // An unknown profile confirms the notes stage was reached without launching an agent.
+        defaults.set("missing-agent", forKey: "generation.agentID")
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [TranscriptSubscriptionFixture.self]
+        let provider = YUTorahSourceProvider(session: URLSession(configuration: configuration))
+        let service = service(container, generationDefaults: defaults, provider: provider)
+        await service.checkSubscription(sub, ignoreDue: true)
+
+        let lecture = try #require(service.findExistingLecture(shiurID: "1083921"))
+        #expect(lecture.hasCompletedRawTranscript)
+        #expect(lecture.artifact(of: .rawTranscript)?.content == "[00:03] Good evening.\n\n[00:07] שלום וברכה")
+        #expect(lecture.recording == nil)
+        #expect(lecture.course == course)
+        #expect(lecture.duration == 10.25)
+        #expect(lecture.sourceSubscriptionID == sub.id)
+        #expect(lecture.sourceMediaURL == "https://example.test/audio.mp3")
+        #expect(sub.importedCount == 1)
+
+        let savedContext = ModelContext(container)
+        let items = try savedContext.fetch(FetchDescriptor<ShiurAutomationItem>())
+        let imported = try #require(items.first { $0.shiurID == "1083921" })
+        #expect(imported.transcriptOnly == true)
+        #expect(imported.state == (generateNotes ? .failed : .complete))
+        #expect(imported.stateMessage == (generateNotes
+            ? "Default study agent is not configured. Set one in Settings › Agents." : nil))
+
+        #expect(service.findExistingLecture(shiurID: "1099881") == nil)
+        let missing = try #require(container.mainContext.fetch(FetchDescriptor<ShiurAutomationItem>())
+            .first { $0.shiurID == "1099881" })
+        #expect(missing.state == .failed)
+        #expect(missing.stateMessage?.contains("hasn't published a transcript") == true)
+        await service.retryItem(missing)
+        #expect(missing.state == .failed)
+        #expect(missing.downloadAttempts == 2)
+        #expect(service.findExistingLecture(shiurID: "1099881") == nil)
+    }
+
     @Test func retentionPrunesCompletedTranscriptAudio() throws {
         let container = try container()
         let audio = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
@@ -303,4 +363,51 @@ struct AutomationPipelineTests {
         }
         #expect(paths.count == 5)
     }
+}
+
+private final class TranscriptSubscriptionFixture: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        let url = request.url!
+        let contentType: String
+        let payload: String
+        switch url.absoluteString {
+        case "https://example.test/feed":
+            contentType = "application/rss+xml"
+            payload = """
+            <rss version="2.0"><channel><title>Fixture</title>
+                <item>
+                    <title>Transcript available</title>
+                    <link>https://www.yutorah.org/lectures/1083921/</link>
+                    <enclosure url="https://example.test/audio.mp3" type="audio/mpeg"/>
+                </item>
+                <item>
+                    <title>Transcript pending</title>
+                    <link>https://www.yutorah.org/lectures/1099881/</link>
+                    <enclosure url="https://example.test/audio.mp3" type="audio/mpeg"/>
+                </item>
+            </channel></rss>
+            """
+        case "https://api.yutorah.org/transcriptions/shiur/1083921/vtt":
+            contentType = "text/vtt"
+            payload = "WEBVTT\r\n\r\n1\r\n00:00:03.020 --> 00:00:04.800\r\nGood evening.\r\n\r\n2\r\n00:00:07.259 --> 00:00:10.250\r\nשלום וברכה\r\n\r\n"
+        case "https://api.yutorah.org/transcriptions/shiur/1099881/vtt":
+            contentType = "text/vtt"
+            payload = "WEBVTT\r\n\r\n"
+        default:
+            Issue.record("Transcript-only import made an unexpected request to \(url)")
+            client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+            return
+        }
+        let response = HTTPURLResponse(
+            url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": contentType]
+        )!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(payload.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
+    override func stopLoading() {}
 }
