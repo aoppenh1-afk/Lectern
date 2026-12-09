@@ -6,6 +6,7 @@ struct CourseChatDocument: Sendable {
     let id: String
     let label: String
     let content: String
+    var lectureSourceLanguage: LectureLanguage? = nil
 }
 
 /// Materializes only the current selection. The index contains paths and hashes,
@@ -49,9 +50,8 @@ struct CourseChatWorkspace: Sendable {
 
         var entries: [Entry] = []
         for document in source.documents {
-            let name = "\(filename(document.label))-\(digest(Data(document.id.utf8))).txt"
             let data = Data(document.content.utf8)
-            let path = "sources/\(name)"
+            let path = path(for: document)
             try writeIfChanged(data, to: directory.appendingPathComponent(path))
             entries.append(Entry(label: document.label, path: path, sha256: digest(data)))
         }
@@ -121,6 +121,10 @@ struct CourseChatWorkspace: Sendable {
 
     static func digest(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func path(for document: CourseChatDocument) -> String {
+        "sources/\(filename(document.label))-\(digest(Data(document.id.utf8))).txt"
     }
 
     private static func filename(_ label: String) -> String {

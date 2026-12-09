@@ -1045,7 +1045,9 @@ private struct CourseSynthesisComposer: View {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard (!trimmed.isEmpty || (creationKind != nil && hasSelectedSources)), !synthesis.isResponding else { return }
         let request = creationKind.map { ChatStudyRequest(kind: $0, count: itemCount, difficulty: difficulty, quizFormat: quizFormat, usesTopicOnly: !hasSelectedSources) }
-        onSend(trimmed.isEmpty ? "Create \(creationKind?.title.lowercased() ?? "study materials") from the selected sources." : trimmed, request)
+        let defaultQuestion = creationKind == .notes ? ChatStudyRequest.defaultNotesQuestion
+            : "Create \(creationKind?.title.lowercased() ?? "study materials") from the selected sources."
+        onSend(trimmed.isEmpty ? defaultQuestion : trimmed, request)
         if synthesis.isResponding { question = "" }
     }
 }

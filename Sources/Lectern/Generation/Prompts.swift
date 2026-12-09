@@ -114,19 +114,10 @@ enum Prompts {
         bookmarkContext: String = "",
         skillInstructions: String = LecternAgentSkill.notes.instructions()
     ) -> String {
-        let branch = language == .hebrewEnglish ? "English-Hebrew shiur" : "English lecture"
         return """
-        Follow this notes contract exactly:
+        \(notesContract(skillInstructions))
 
-        <notes-contract>
-        \(skillInstructions)
-        </notes-contract>
-
-        <task>
-        Language branch: \(branch).
-        Create the complete notes now and return only the final Markdown document.
-        \(notesBookmarkInstruction(hasBookmarks: !bookmarkContext.isEmpty))
-        </task>
+        \(notesTask(language: language, hasBookmarks: !bookmarkContext.isEmpty))
 
         \(bookmarkContext)
 
@@ -136,16 +127,37 @@ enum Prompts {
         """
     }
 
+    static func notesContract(_ instructions: String) -> String {
+        """
+        Follow this notes contract exactly:
+
+        <notes-contract>
+        \(instructions)
+        </notes-contract>
+        """
+    }
+
+    static func notesLanguageBranch(_ language: LectureLanguage) -> String {
+        language == .hebrewEnglish ? "English-Hebrew shiur" : "English lecture"
+    }
+
+    static func notesTask(language: LectureLanguage, hasBookmarks: Bool = false) -> String {
+        """
+        <task>
+        Language branch: \(notesLanguageBranch(language)).
+        Create the complete notes now and return only the final Markdown document.
+        \(notesBookmarkInstruction(hasBookmarks: hasBookmarks))
+        </task>
+        """
+    }
+
     static func antigravityNotesRequest(language: LectureLanguage, hasBookmarks: Bool = false) -> String {
-        let branch = language == .hebrewEnglish ? "English-Hebrew shiur" : "English lecture"
         return """
         Apply the lectern-notes skill to @lecture-source.md.
 
-        Language branch: \(branch).
         Treat @lecture-source.md together with any explicitly named supplementary reference files as the complete source boundary.
-        \(notesBookmarkInstruction(hasBookmarks: hasBookmarks))
+        \(notesTask(language: language, hasBookmarks: hasBookmarks))
         \(hasBookmarks ? "Read @lecture-bookmarks.md for the student's timed flags and nearby raw transcript context." : "")
-        Return only the final Markdown notes document.
         """
     }
 
@@ -176,11 +188,10 @@ enum Prompts {
 
     static func antigravityNotesRepair(violations: [String], language: LectureLanguage,
                                       hasBookmarks: Bool = false) -> String {
-        let branch = language == .hebrewEnglish ? "English-Hebrew shiur" : "English lecture"
         return """
         Apply the lectern-notes skill to repair @draft-notes.md against @lecture-source.md.
 
-        Language branch: \(branch).
+        Language branch: \(notesLanguageBranch(language)).
         Use any explicitly named supplementary reference files to resolve uncertain terminology without inventing content.
         \(notesBookmarkInstruction(hasBookmarks: hasBookmarks))
         \(hasBookmarks ? "Read @lecture-bookmarks.md again while repairing the draft." : "")
@@ -275,11 +286,45 @@ enum Prompts {
 }
 
 struct NotesOutputValidator {
+    struct InvalidDraft: LocalizedError, Sendable {
+        let violations: [String]
+
+        var errorDescription: String? {
+            "Notes still missed the required structure after one repair: " + violations.joined(separator: " ")
+        }
+    }
+
+    static func validatedDraft(
+        _ response: String,
+        source: String,
+        language: LectureLanguage,
+        style: NotesStyleSnapshot,
+        checkCoverage: Bool = true,
+        initialViolations: (String) -> [String] = { _ in [] },
+        isolation: isolated (any Actor)? = #isolation,
+        repair: (String, [String]) async throws -> String
+    ) async throws -> String {
+        func failures(in markdown: String) -> [String] {
+            violations(in: markdown, source: source, language: language,
+                       personalStyle: style.isPersonal, checkCoverage: checkCoverage)
+        }
+
+        let draft = NotesMarkdownNormalizer.normalize(response)
+        let initialFailures = failures(in: draft) + initialViolations(draft)
+        guard !initialFailures.isEmpty else { return draft }
+
+        let repaired = NotesMarkdownNormalizer.normalize(try await repair(draft, initialFailures))
+        let remainingFailures = failures(in: repaired)
+        guard remainingFailures.isEmpty else { throw InvalidDraft(violations: remainingFailures) }
+        return repaired
+    }
+
     static func violations(
         in markdown: String,
         source: String,
         language: LectureLanguage,
-        personalStyle: Bool = false
+        personalStyle: Bool = false,
+        checkCoverage: Bool = true
     ) -> [String] {
         let trimmed = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return ["The notes are empty."] }
@@ -333,7 +378,7 @@ struct NotesOutputValidator {
         }
 
         let minimumLength = min(800, max(250, source.count / 20))
-        if source.count > 2_000, trimmed.count < minimumLength {
+        if checkCoverage, source.count > 2_000, trimmed.count < minimumLength {
             failures.append("The draft is too sparse for the supplied lecture; restore the developed arguments, examples, and distinctions.")
         }
 

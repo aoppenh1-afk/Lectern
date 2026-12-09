@@ -15,12 +15,24 @@ enum ChatStudyKind: String, Codable, CaseIterable, Identifiable {
 }
 
 struct ChatStudyRequest {
+    static let defaultNotesQuestion = "Create notes from the selected sources."
+
     var kind: ChatStudyKind
     /// Nil means Auto. Flashcards cover the complete in-scope material.
     var count: Int? = nil
     var difficulty = "Standard"
     var quizFormat = "Mixed"
     var usesTopicOnly = false
+
+    static func requestsNotes(_ question: String) -> Bool {
+        question.range(
+            of: #"^(?:please\s+)?(?:(?:can|could|would|will)\s+you\s+)?(?:please\s+)?(?:create|generate|make|write|draft|take)\s+(?:me\s+)?(?:some\s+)?(?:(?:detailed|complete|comprehensive|lecture|study|class)\s+)*notes\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil || question.range(
+            of: #"^(?:please\s+)?(?:(?:can|could|would)\s+you\s+)?(?:turn|convert)\s+.+\s+into\s+(?:lecture\s+|study\s+)?notes\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
 
     private var countInstruction: String {
         if kind == .flashcards {
@@ -89,6 +101,25 @@ struct ChatStudyMaterial: Codable, Identifiable {
     var sourceLabels: [String] = []
     var modelInfo: String
     var savedLectureTitle: String?
+    var notesLanguage: LectureLanguage?
+
+    static func notesDraft(_ markdown: String, sourceLabels: [String], modelInfo: String,
+                           language: LectureLanguage) throws -> Self {
+        let heading = markdown.prefix(while: { !$0.isNewline })
+        let title = heading.dropFirst(2).trimmingCharacters(in: .whitespaces)
+        let material = Self(kind: .notes, title: title, markdown: markdown,
+                            sourceLabels: sourceLabels, modelInfo: modelInfo, notesLanguage: language)
+        try material.validate()
+        return material
+    }
+
+    var notesDocument: String {
+        let normalized = NotesMarkdownNormalizer.normalize(markdown)
+        let body = kind == .notes && normalized.hasPrefix("# ")
+            ? normalized.drop(while: { !$0.isNewline }).trimmingCharacters(in: .whitespacesAndNewlines)
+            : normalized
+        return "# \(title.trimmed)\n\n\(body)"
+    }
 
     static func parse(_ response: String, request: ChatStudyRequest,
                       sourceLabels: [String], modelInfo: String) throws -> Self {

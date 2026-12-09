@@ -43,15 +43,6 @@ final class GenerationService {
         let label: String
     }
 
-    private struct InvalidNotesOutput: LocalizedError, Sendable {
-        let violations: [String]
-
-        var errorDescription: String? {
-            "Notes still missed the required structure after one repair: "
-                + violations.joined(separator: " ")
-        }
-    }
-
     /// Directory agents work in and where imported images land.
     private let workspaceDirectory: URL
 
@@ -386,7 +377,7 @@ final class GenerationService {
             let referenceInstruction = AntigravityACPClient.supplementaryReferenceInstruction(
                 for: supplementaryInputs
             )
-            var output = NotesMarkdownNormalizer.normalize(try await cli.run(
+            let draft = try await cli.run(
                 prompt: effortHint + referenceInstruction + Prompts.antigravityNotesRequest(
                     language: language, hasBookmarks: !bookmarkContext.isEmpty),
                 modelID: modelID,
@@ -394,16 +385,15 @@ final class GenerationService {
                 inputs: [source] + bookmarkInputs + supplementaryInputs,
                 skills: [.notes],
                 skillInstructions: notesStyle.isPersonal ? [.notes: notesStyle.instructions] : [:]
-            ))
-            var violations = NotesOutputValidator.violations(
-                in: output,
+            )
+            let output = try await NotesOutputValidator.validatedDraft(
+                draft,
                 source: transcript,
                 language: language,
-                personalStyle: notesStyle.isPersonal
-            )
-            violations += missingBookmarkLinkViolations(in: output, links: requiredBookmarkLinks)
-            if !violations.isEmpty {
-                output = NotesMarkdownNormalizer.normalize(try await cli.run(
+                style: notesStyle,
+                initialViolations: { missingBookmarkLinkViolations(in: $0, links: requiredBookmarkLinks) }
+            ) { draft, violations in
+                try await cli.run(
                     prompt: effortHint + referenceInstruction + Prompts.antigravityNotesRepair(
                         violations: violations,
                         language: language,
@@ -411,20 +401,11 @@ final class GenerationService {
                     ),
                     modelID: modelID,
                     thinkingLevel: thinkingLevel,
-                    inputs: [source, .text(output, named: "draft-notes.md")]
+                    inputs: [source, .text(draft, named: "draft-notes.md")]
                         + bookmarkInputs + supplementaryInputs,
                     skills: [.notes],
                     skillInstructions: notesStyle.isPersonal ? [.notes: notesStyle.instructions] : [:]
-                ))
-                violations = NotesOutputValidator.violations(
-                    in: output,
-                    source: transcript,
-                    language: language,
-                    personalStyle: notesStyle.isPersonal
                 )
-            }
-            guard violations.isEmpty else {
-                throw InvalidNotesOutput(violations: violations)
             }
             return GeneratedOutput(kind: kind, content: output,
                 warning: missingBookmarkWarning(in: output, links: requiredBookmarkLinks))
@@ -501,28 +482,17 @@ final class GenerationService {
                     text: "Your previous reply was not a strict JSON array of quiz question objects. Respond again with ONLY the JSON array in the specified schema, no fences or commentary."
                 )
             } else if kind == .notes {
-                output = NotesMarkdownNormalizer.normalize(output)
-                var violations = NotesOutputValidator.violations(
-                    in: output,
+                output = try await NotesOutputValidator.validatedDraft(
+                    output,
                     source: transcript,
                     language: language,
-                    personalStyle: notesStyle.isPersonal
-                )
-                violations += missingBookmarkLinkViolations(in: output, links: requiredBookmarkLinks)
-                if !violations.isEmpty {
-                    output = NotesMarkdownNormalizer.normalize(try await connection.prompt(
+                    style: notesStyle,
+                    initialViolations: { missingBookmarkLinkViolations(in: $0, links: requiredBookmarkLinks) }
+                ) { _, violations in
+                    try await connection.prompt(
                         sessionID: session.id,
                         text: Prompts.notesRepair(violations: violations, style: notesStyle)
-                    ))
-                    violations = NotesOutputValidator.violations(
-                        in: output,
-                        source: transcript,
-                        language: language,
-                        personalStyle: notesStyle.isPersonal
                     )
-                }
-                guard violations.isEmpty else {
-                    throw InvalidNotesOutput(violations: violations)
                 }
                 return GeneratedOutput(kind: kind, content: output,
                     warning: missingBookmarkWarning(in: output, links: requiredBookmarkLinks))

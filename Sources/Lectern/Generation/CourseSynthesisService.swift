@@ -29,16 +29,20 @@ struct CourseChatSource {
 
         for lecture in lectures.sorted(by: { $0.capturedAt < $1.capturedAt }) {
             let lectureID = sourceID(lecture.persistentModelID)
+            let transcript = [ArtifactKind.cleanedTranscript, .rawTranscript].compactMap { kind in
+                lecture.artifact(of: kind).flatMap { artifact in
+                    artifact.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : artifact
+                }
+            }.first
             if let notes = lecture.artifact(of: .notes)?.content,
                !notes.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                sources.append(.init(id: "\(lectureID)-notes", label: "\(lecture.title) notes", content: notes))
+                sources.append(.init(id: "\(lectureID)-notes", label: "\(lecture.title) notes",
+                                     content: notes, lectureSourceLanguage: transcript == nil ? lecture.language : nil))
             }
-            if let cleaned = lecture.artifact(of: .cleanedTranscript)?.content,
-               !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                sources.append(.init(id: "\(lectureID)-transcript", label: "\(lecture.title) transcript", content: cleaned))
-            } else if let raw = lecture.artifact(of: .rawTranscript)?.content,
-                      !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                sources.append(.init(id: "\(lectureID)-raw transcript", label: "\(lecture.title) raw transcript", content: raw))
+            if let transcript {
+                let name = transcript.kind == .cleanedTranscript ? "transcript" : "raw transcript"
+                sources.append(.init(id: "\(lectureID)-\(name)", label: "\(lecture.title) \(name)",
+                                     content: transcript.content, lectureSourceLanguage: lecture.language))
             }
             sources.append(contentsOf: ChatStudyMaterial.studySources(for: lecture).map {
                 CourseChatDocument(id: "\(lectureID)-\($0.0)", label: "\(lecture.title) \($0.0.lowercased())", content: $0.1)
@@ -86,11 +90,14 @@ final class CourseSynthesisService {
     var canRetry: Bool { retryAction != nil && lastError != nil && !isResponding }
     private let workspaceDirectory: URL
     private let chatSession: CourseChatSession
+    private let notesStyles: NotesStyleStore
 
-    init(workspaceDirectory: URL? = nil, chatSession: CourseChatSession = CourseChatSession()) {
+    init(workspaceDirectory: URL? = nil, chatSession: CourseChatSession = CourseChatSession(),
+         notesStyles: NotesStyleStore? = nil) {
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.workspaceDirectory = workspaceDirectory ?? support.appendingPathComponent("Lectern/Workspace/Courses", isDirectory: true)
         self.chatSession = chatSession
+        self.notesStyles = notesStyles ?? .shared
     }
 
     func send(_ question: String,
@@ -103,7 +110,7 @@ final class CourseSynthesisService {
               profile: AgentProfile,
               thinkingLevel: ThinkingLevel,
               modelOverride: String?,
-              studyRequest: ChatStudyRequest? = nil) {
+              studyRequest requestedStudy: ChatStudyRequest? = nil) {
         let trimmed = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !isResponding else { return }
         let hasLocalSources = CourseChatSource.make(
@@ -112,6 +119,9 @@ final class CourseSynthesisService {
             canvasSources: canvasSources,
             attachments: attachments
         ) != nil
+        let studyRequest = requestedStudy ?? (ChatStudyRequest.requestsNotes(trimmed)
+            ? ChatStudyRequest(kind: .notes, usesTopicOnly: !hasLocalSources && canvasResources.isEmpty)
+            : nil)
         guard hasLocalSources || !canvasResources.isEmpty || studyRequest?.usesTopicOnly == true else {
             retryAction = nil
             lastError = "Select a lecture, course file, or Canvas resource before sending."
@@ -136,6 +146,7 @@ final class CourseSynthesisService {
         let priorConversation = turns.suffix(6).map {
             "Student: \($0.question)\n\nAssistant: \($0.material?.preview ?? $0.answer)"
         }.joined(separator: "\n\n")
+        let notesStyle = studyRequest?.kind == .notes ? notesStyles.resolve().snapshot : .lecternDefault
         task = Task { [weak self] in
             guard let self else { return }
             do {
@@ -168,27 +179,40 @@ final class CourseSynthesisService {
                     root: workspaceDirectory, courseID: course.persistentModelID,
                     source: source, images: canvasImages
                 )
-                let answer = try await chatSession.answer(
-                    question: trimmed,
-                    workspace: workspace,
-                    history: priorConversation,
-                    studyInstruction: studyRequest?.instruction,
-                    profile: profile,
-                    thinkingLevel: thinkingLevel,
-                    modelOverride: modelOverride
-                ) { [weak self] chunk in
-                    Task { @MainActor in
-                        guard let self, self.activeTurnID == turnID, studyRequest == nil else { return }
-                        self.response += chunk
+                let answer: String
+                let material: ChatStudyMaterial?
+                if let studyRequest, studyRequest.kind == .notes {
+                    let notes = try await draftNotes(
+                        question: trimmed, request: studyRequest, source: source, workspace: workspace,
+                        history: priorConversation,
+                        fallbackLanguage: lectures.count == 1 ? lectures[0].language : course.language,
+                        style: notesStyle, profile: profile, thinkingLevel: thinkingLevel, modelOverride: modelOverride
+                    )
+                    material = notes
+                    answer = notes.markdown
+                } else {
+                    answer = try await chatSession.answer(
+                        question: trimmed,
+                        workspace: workspace,
+                        history: priorConversation,
+                        studyInstruction: studyRequest?.instruction,
+                        profile: profile,
+                        thinkingLevel: thinkingLevel,
+                        modelOverride: modelOverride
+                    ) { [weak self] chunk in
+                        Task { @MainActor in
+                            guard let self, self.activeTurnID == turnID, studyRequest == nil else { return }
+                            self.response += chunk
+                        }
+                    }.trimmingCharacters(in: .whitespacesAndNewlines)
+                    material = try studyRequest.map {
+                        try ChatStudyMaterial.parse(answer, request: $0, sourceLabels: source.labels,
+                                                    modelInfo: modelOverride ?? profile.title)
                     }
-                }.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
                 try Task.checkCancellation()
                 guard activeTurnID == turnID else { return }
                 guard !answer.isEmpty else { throw ACPConnection.ACPError.unexpectedResponse }
-                let material = try studyRequest.map {
-                    try ChatStudyMaterial.parse(answer, request: $0, sourceLabels: source.labels,
-                                                modelInfo: modelOverride ?? profile.title)
-                }
                 turns.append(Turn(question: trimmed, answer: material?.preview ?? answer,
                                   material: material, sourceLabels: source.labels))
                 try persistHistory()
@@ -206,6 +230,58 @@ final class CourseSynthesisService {
             isResponding = false
             task = nil
         }
+    }
+
+    private func draftNotes(
+        question: String, request: ChatStudyRequest, source: CourseChatSource, workspace: CourseChatWorkspace,
+        history: String, fallbackLanguage: LectureLanguage, style: NotesStyleSnapshot, profile: AgentProfile,
+        thinkingLevel: ThinkingLevel, modelOverride: String?
+    ) async throws -> ChatStudyMaterial {
+        let lectureSources = source.documents.filter { $0.lectureSourceLanguage != nil }
+        let languages = Set(lectureSources.compactMap(\.lectureSourceLanguage))
+        let language = languages.contains(.hebrewEnglish) ? .hebrewEnglish : languages.first ?? fallbackLanguage
+        let sourceInstruction: String
+        if request.usesTopicOnly {
+            sourceInstruction = "There is no selected lecture source. Use the requested topic, conversation, and general knowledge as the source for these notes. Label them as topic-based."
+        } else if lectureSources.isEmpty {
+            sourceInstruction = "Use the selected documents and images as primary sources. Preserve their order and distinguish which sources develop each point."
+        } else {
+            let primary = lectureSources.compactMap { document in
+                document.lectureSourceLanguage.map {
+                    "- \(document.label) (\(Prompts.notesLanguageBranch($0))): \(CourseChatWorkspace.path(for: document))"
+                }
+            }.joined(separator: "\n")
+            sourceInstruction = """
+            These are the primary lecture sources, in lecture order. A saved notes document stands in for a lecture without a transcript. Read each in-scope lecture source completely and apply its listed language branch. Use other selected documents as references for lecture content, or as primary sources if the student explicitly asks for notes on those documents.
+            \(primary)
+            """
+        }
+        let instruction = """
+        Reasoning effort: \(thinkingLevel.rawValue).
+
+        \(Prompts.notesContract(style.instructions))
+
+        \(Prompts.notesTask(language: language))
+
+        \(sourceInstruction)
+        \(request.difficulty == "Standard" ? "" : "Difficulty: \(request.difficulty).")
+        """
+        func prompt(_ instruction: String) async throws -> String {
+            try await chatSession.answer(
+                question: question, workspace: workspace, history: history, studyInstruction: instruction,
+                profile: profile, thinkingLevel: thinkingLevel, modelOverride: modelOverride, draftingNotes: true
+            )
+        }
+        let response = try await prompt(instruction)
+        let evidence = lectureSources.isEmpty ? source.documents : lectureSources
+        let markdown = try await NotesOutputValidator.validatedDraft(
+            response, source: evidence.map(\.content).joined(separator: "\n\n"),
+            language: language, style: style, checkCoverage: question == ChatStudyRequest.defaultNotesQuestion
+        ) { _, violations in
+            try await prompt(instruction + "\n\n" + Prompts.notesRepair(violations: violations, style: style))
+        }
+        return try ChatStudyMaterial.notesDraft(markdown, sourceLabels: source.labels,
+                                                modelInfo: modelOverride ?? profile.title, language: language)
     }
 
     func retry() {
@@ -282,7 +358,8 @@ final class CourseSynthesisService {
         } else {
             let title = newLectureTitle.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !title.isEmpty else { throw ChatStudyMaterial.MaterialError.invalid("Give the new lecture a title.") }
-            lecture = Lecture(title: title, capturedAt: Date(), status: .ready, language: course.language)
+            lecture = Lecture(title: title, capturedAt: Date(), status: .ready,
+                              language: edited.notesLanguage ?? course.language)
             context.insert(lecture)
             lecture.course = course
         }
@@ -302,7 +379,7 @@ final class CourseSynthesisService {
 
         switch edited.kind {
         case .notes, .studyGuide:
-            let section = "# \(edited.title)\n\n\(NotesMarkdownNormalizer.normalize(edited.markdown))"
+            let section = edited.notesDocument
             if let notes {
                 notes.content = notes.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                     ? section : notes.content + "\n\n---\n\n" + section

@@ -142,6 +142,57 @@ struct CourseChatWorkspaceTests {
         withExtendedLifetime(container) {}
     }
 
+    @Test(arguments: [LectureLanguage.english, .hebrewEnglish])
+    func chatNotesUseLectureBranchAndRepairBeforeSaving(language: LectureLanguage) async throws {
+        let (container, course, root) = try fixture()
+        defer { try? FileManager.default.removeItem(at: root) }
+        course.language = language == .english ? .hebrewEnglish : .english
+        let lecture = Lecture(title: "Source lecture", capturedAt: Date(), status: .ready, language: language)
+        container.mainContext.insert(lecture)
+        lecture.course = course
+        let source = Artifact(kind: .cleanedTranscript, content: "The lecturer develops the case in the Gemara.", modelInfo: "Test")
+        container.mainContext.insert(source)
+        source.lecture = lecture
+        lecture.artifacts.append(source)
+        try container.mainContext.save()
+
+        let log = root.appendingPathComponent("requests.jsonl")
+        let session = CourseChatSession(connect: Self.factory(log: log))
+        let service = CourseSynthesisService(
+            workspaceDirectory: root, chatSession: session,
+            notesStyles: NotesStyleStore(directory: root.appendingPathComponent("styles"))
+        )
+        defer { service.cancel() }
+        // Cover both the Create notes goal and a typed request in Ask mode.
+        let request: ChatStudyRequest? = language == .english ? .init(kind: .notes) : nil
+        service.send(request == nil ? "Could you write notes from this lecture?" : ChatStudyRequest.defaultNotesQuestion,
+                     course: course, lectures: [lecture], profile: .init(id: "fake", title: "Fake", command: "fake"),
+                     thinkingLevel: .medium, modelOverride: nil, studyRequest: request)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
+        while service.isResponding, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(service.lastError == nil)
+        let turn = try #require(service.turns.first)
+        var draft = try #require(turn.material)
+        #expect(draft.kind == .notes)
+        #expect(draft.notesLanguage == language)
+        #expect(draft.markdown.contains(language == .hebrewEnglish ? "גמ׳" : "Working memory"))
+        let prompts = Self.prompts(try Self.requests(log))
+        try #require(prompts.count == 2)
+        #expect(prompts[0].contains("Language branch: \(Prompts.notesLanguageBranch(language))."))
+        #expect(prompts[0].contains("<notes-contract>"))
+        #expect(prompts[0].contains("Return only the complete") || prompts[0].contains("return only the final Markdown document"))
+        #expect(prompts[1].contains("Revise your previous notes response"))
+
+        draft.title = "Edited title"
+        let destination = try service.saveMaterial(draft, turnID: turn.id, course: course, lectureID: nil,
+                                                   newLectureTitle: "Saved lecture")
+        let saved = try #require(destination.artifact(of: .notes)?.content)
+        #expect(destination.language == language)
+        #expect(saved.split(separator: "\n").filter { $0.hasPrefix("# ") } == ["# Edited title"])
+    }
+
     @Test func antigravityReceivesNativeSourcesAndImagesOncePerSession() async throws {
         let (container, course, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -305,6 +356,17 @@ for line in sys.stdin:
                      'cards': [{'front': f'Concept {i}?', 'back': f'Explanation {i}'} for i in range(1, 166)]}
             for chunk in ['Reading selected sources.', 'Checking coverage.', json.dumps(draft)]:
                 print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'fixture', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': chunk}}}}), flush=True)
+            print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'stopReason': 'end_turn'}}), flush=True)
+            continue
+        prompt = req['params']['prompt'][0].get('text', '')
+        if '<notes-contract>' in prompt:
+            if 'Revise your previous notes response' not in prompt:
+                draft = '# Notes\n\nThis draft needs repair.'
+            elif 'Language branch: English-Hebrew shiur.' in prompt:
+                draft = '# דין יחלוקו\n\n## הקדמה\n\n- **גמ׳**\n  - Two people are holding a טלית'
+            else:
+                draft = '# Working memory\n\n## Holding information\n\n- **Working memory:** holds information temporarily'
+            print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'fixture', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': draft}}}}), flush=True)
             print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'stopReason': 'end_turn'}}), flush=True)
             continue
         with open(os.path.join(cwd, 'sources.json')) as index:
