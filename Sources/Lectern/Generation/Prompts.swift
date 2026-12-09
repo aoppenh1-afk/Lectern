@@ -141,11 +141,11 @@ enum Prompts {
         language == .hebrewEnglish ? "English-Hebrew shiur" : "English lecture"
     }
 
-    static func notesTask(language: LectureLanguage, hasBookmarks: Bool = false) -> String {
+    static func notesTask(language: LectureLanguage, hasBookmarks: Bool = false, fileOutput: Bool = false) -> String {
         """
         <task>
         Language branch: \(notesLanguageBranch(language)).
-        Create the complete notes now and return only the final Markdown document.
+        \(fileOutput ? "Create the complete notes in the specified Markdown file." : "Create the complete notes now and return only the final Markdown document.")
         \(notesBookmarkInstruction(hasBookmarks: hasBookmarks))
         </task>
         """

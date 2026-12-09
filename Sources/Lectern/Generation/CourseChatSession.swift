@@ -42,7 +42,7 @@ final class CourseChatSession {
 
     func answer(question: String, workspace: CourseChatWorkspace, history: String,
                 studyInstruction: String?, profile: AgentProfile, thinkingLevel: ThinkingLevel,
-                modelOverride: String?, draftingNotes: Bool = false,
+                modelOverride: String?, notesOutputName: String? = nil,
                 onChunk: (@Sendable (String) -> Void)? = nil) async throws -> String {
         let key = Key(directory: workspace.directory, sources: workspace.fingerprint,
                       profile: profile, model: modelOverride, thinking: thinkingLevel)
@@ -87,7 +87,7 @@ final class CourseChatSession {
             let prompt = Self.prompt(question: question, workspace: workspace,
                                      history: bootstrap ? history : nil,
                                      studyInstruction: studyInstruction, nativeAttachments: nativeAttachments,
-                                     draftingNotes: draftingNotes)
+                                     notesOutputName: notesOutputName)
             var blocks: [AntigravityACPContent.Block] = [.text(prompt)]
             if bootstrap {
                 if nativeAttachments { blocks.append(contentsOf: try workspace.nativeBlocks()) }
@@ -96,7 +96,7 @@ final class CourseChatSession {
             let answer = try await runtime.connection.prompt(sessionID: runtime.sessionID, blocks: blocks, onChunk: onChunk)
             try Task.checkCancellation()
             guard generation == turnGeneration else { throw CancellationError() }
-            guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard notesOutputName != nil || !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw ACPConnection.ACPError.unexpectedResponse
             }
             return answer
@@ -108,7 +108,7 @@ final class CourseChatSession {
     }
 
     private static func prompt(question: String, workspace: CourseChatWorkspace, history: String?,
-                               studyInstruction: String?, nativeAttachments: Bool, draftingNotes: Bool) -> String {
+                               studyInstruction: String?, nativeAttachments: Bool, notesOutputName: String?) -> String {
         let sources: String
         if let history {
             sources = """
@@ -118,11 +118,15 @@ final class CourseChatSession {
             \(history.isEmpty ? "None" : history)
             """
         } else {
-            sources = draftingNotes ? workspace.referencePrompt
+            sources = notesOutputName != nil ? workspace.referencePrompt
                 : "Course: \(workspace.title)\nThe selected sources are unchanged. Their index is sources.json."
         }
-        if draftingNotes, let studyInstruction {
+        if let notesOutputName, let studyInstruction {
             return """
+            Write the complete Markdown notes to `\(notesOutputName)` in the current working directory using your file tools. This file is the deliverable for the notes contract below. For a long draft, write and append sections as you work so the full document can span multiple tool calls. Keep the detail the sources and student request call for.
+            Once the whole file is finished, add this exact marker on its own final line: \(CourseChatWorkspace.NotesDraftFile.completionMarker)
+            Keep the chat reply to a short confirmation. Leave all source files untouched.
+
             \(studyInstruction)
 
             \(nativeAttachments ? "Use the selected documents and images attached at the start of this session." : "Read the selected local files listed below in manageable sections. Do not modify them or search outside the selected sources.")

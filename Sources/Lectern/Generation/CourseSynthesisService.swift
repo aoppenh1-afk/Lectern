@@ -261,24 +261,44 @@ final class CourseSynthesisService {
 
         \(Prompts.notesContract(style.instructions))
 
-        \(Prompts.notesTask(language: language))
+        \(Prompts.notesTask(language: language, fileOutput: true))
 
         \(sourceInstruction)
         \(request.difficulty == "Standard" ? "" : "Difficulty: \(request.difficulty).")
         """
-        func prompt(_ instruction: String) async throws -> String {
-            try await chatSession.answer(
-                question: question, workspace: workspace, history: history, studyInstruction: instruction,
-                profile: profile, thinkingLevel: thinkingLevel, modelOverride: modelOverride, draftingNotes: true
-            )
+        let output = CourseChatWorkspace.NotesDraftFile(in: workspace.directory)
+        defer { try? FileManager.default.removeItem(at: output.url) }
+
+        func writeNotes(additionalInstruction: String = "") async throws -> String {
+            var nextInstruction = instruction + additionalInstruction
+            for _ in 0..<3 {
+                _ = try await chatSession.answer(
+                    question: question, workspace: workspace, history: history, studyInstruction: nextInstruction,
+                    profile: profile, thinkingLevel: thinkingLevel, modelOverride: modelOverride, notesOutputName: output.name
+                )
+                if let markdown = try output.completedMarkdown() { return markdown }
+                nextInstruction = instruction + additionalInstruction + """
+
+
+                Continue writing the notes file. Read the file if it exists and pick up where you left off, preserving the sections already written. Add the completion marker only when the whole draft is ready.
+                """
+            }
+            throw ChatStudyMaterial.MaterialError.invalid("The agent did not finish the notes file. Try again or choose an agent that can write to the course workspace.")
         }
-        let response = try await prompt(instruction)
+        let response = try await writeNotes()
         let evidence = lectureSources.isEmpty ? source.documents : lectureSources
         let markdown = try await NotesOutputValidator.validatedDraft(
             response, source: evidence.map(\.content).joined(separator: "\n\n"),
             language: language, style: style, checkCoverage: question == ChatStudyRequest.defaultNotesQuestion
-        ) { _, violations in
-            try await prompt(instruction + "\n\n" + Prompts.notesRepair(violations: violations, style: style))
+        ) { draft, violations in
+            // Remove the first draft's completion marker before requesting a repair.
+            try draft.write(to: output.url, atomically: true, encoding: .utf8)
+            return try await writeNotes(additionalInstruction: """
+
+
+            The draft in the notes file needs repair. Read it and fix these failures in that same file. Keep the grounded content, source order, and chosen presentation style.
+            \(violations.map { "- \($0)" }.joined(separator: "\n"))
+            """)
         }
         return try ChatStudyMaterial.notesDraft(markdown, sourceLabels: source.labels,
                                                 modelInfo: modelOverride ?? profile.title, language: language)

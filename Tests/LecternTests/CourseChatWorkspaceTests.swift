@@ -143,7 +143,7 @@ struct CourseChatWorkspaceTests {
     }
 
     @Test(arguments: [LectureLanguage.english, .hebrewEnglish])
-    func chatNotesUseLectureBranchAndRepairBeforeSaving(language: LectureLanguage) async throws {
+    func chatNotesReadFullFileAndRepairBeforeSaving(language: LectureLanguage) async throws {
         let (container, course, root) = try fixture()
         defer { try? FileManager.default.removeItem(at: root) }
         course.language = language == .english ? .hebrewEnglish : .english
@@ -178,12 +178,16 @@ struct CourseChatWorkspaceTests {
         #expect(draft.kind == .notes)
         #expect(draft.notesLanguage == language)
         #expect(draft.markdown.contains(language == .hebrewEnglish ? "גמ׳" : "Working memory"))
+        #expect(draft.markdown.utf8.count > 30_000)
+        #expect(draft.markdown.hasSuffix("Last lecture detail."))
+        #expect(!draft.markdown.contains("LECTERN_NOTES_COMPLETE"))
         let prompts = Self.prompts(try Self.requests(log))
-        try #require(prompts.count == 2)
+        try #require(prompts.count == (language == .english ? 3 : 2))
         #expect(prompts[0].contains("Language branch: \(Prompts.notesLanguageBranch(language))."))
         #expect(prompts[0].contains("<notes-contract>"))
-        #expect(prompts[0].contains("Return only the complete") || prompts[0].contains("return only the final Markdown document"))
-        #expect(prompts[1].contains("Revise your previous notes response"))
+        #expect(prompts[0].contains("Write the complete Markdown notes to"))
+        #expect(prompts[1].contains("needs repair"))
+        if language == .english { #expect(prompts[2].contains("Continue writing")) }
 
         draft.title = "Edited title"
         let destination = try service.saveMaterial(draft, turnID: turn.id, course: course, lectureID: nil,
@@ -191,6 +195,9 @@ struct CourseChatWorkspaceTests {
         let saved = try #require(destination.artifact(of: .notes)?.content)
         #expect(destination.language == language)
         #expect(saved.split(separator: "\n").filter { $0.hasPrefix("# ") } == ["# Edited title"])
+        #expect(saved.hasSuffix("Last lecture detail."))
+        let files = try FileManager.default.subpathsOfDirectory(atPath: root.path)
+        #expect(!files.contains { $0.split(separator: "/").last?.hasPrefix("notes-draft-") == true })
     }
 
     @Test func antigravityReceivesNativeSourcesAndImagesOncePerSession() async throws {
@@ -332,7 +339,7 @@ struct CourseChatWorkspaceTests {
     }
 
     private static let fakeAgent = #"""
-import json, os, sys
+import json, os, re, sys
 cwd = None
 for line in sys.stdin:
     req = json.loads(line)
@@ -360,13 +367,32 @@ for line in sys.stdin:
             continue
         prompt = req['params']['prompt'][0].get('text', '')
         if '<notes-contract>' in prompt:
-            if 'Revise your previous notes response' not in prompt:
-                draft = '# Notes\n\nThis draft needs repair.'
-            elif 'Language branch: English-Hebrew shiur.' in prompt:
-                draft = '# דין יחלוקו\n\n## הקדמה\n\n- **גמ׳**\n  - Two people are holding a טלית'
-            else:
-                draft = '# Working memory\n\n## Holding information\n\n- **Working memory:** holds information temporarily'
-            print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'fixture', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': draft}}}}), flush=True)
+            output = re.search(r'Write the complete Markdown notes to `([^`]+)`', prompt)
+            if output:
+                path = os.path.join(cwd, output.group(1))
+                shiur = 'Language branch: English-Hebrew shiur.' in prompt
+                if 'Continue writing' in prompt:
+                    with open(path, 'a', encoding='utf-8') as notes:
+                        notes.write('\n\n## Final point\n\n- Last lecture detail.\n\n<!-- LECTERN_NOTES_COMPLETE -->\n')
+                else:
+                    repair = 'needs repair' in prompt
+                    if not repair:
+                        draft = '# Notes\n\nThis draft needs repair.'
+                    elif shiur:
+                        draft = '# דין יחלוקו\n\n## הקדמה\n\n- **גמ׳**\n  - Two people are holding a טלית'
+                    else:
+                        draft = '# Working memory\n\n## Holding information\n\n- **Working memory:** holds information temporarily\n    - Rehearsal can keep it active'
+                    if repair:
+                        for i in range(200):
+                            draft += f'\n\n## Lecture topic {i}\n\n- ' + 'The outline retains the full explanation from the source. ' * 4
+                    if repair and shiur:
+                        draft += '\n\n## Final point\n\n- Last lecture detail.'
+                    if not repair or shiur:
+                        draft += '\n\n<!-- LECTERN_NOTES_COMPLETE -->\n'
+                    with open(path, 'w', encoding='utf-8') as notes:
+                        notes.write(draft)
+            if not output or 'Continue writing' in prompt:
+                print(json.dumps({'jsonrpc': '2.0', 'method': 'session/update', 'params': {'sessionId': 'fixture', 'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': 'Drafted notes.'}}}}), flush=True)
             print(json.dumps({'jsonrpc': '2.0', 'id': req['id'], 'result': {'stopReason': 'end_turn'}}), flush=True)
             continue
         with open(os.path.join(cwd, 'sources.json')) as index:
