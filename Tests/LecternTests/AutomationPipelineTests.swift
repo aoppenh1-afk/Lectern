@@ -221,14 +221,15 @@ struct AutomationPipelineTests {
         #expect(try container.mainContext.fetch(FetchDescriptor<ShiurAutomationItem>()).count == 1)
     }
 
-    @Test func individualTranscriptImportSavesTimedTextWithoutAudio() async throws {
+    @Test(arguments: ["1083921", "1083922"])
+    func individualTranscriptImportSavesTimedTextWithoutAudio(shiurID: String) async throws {
         let container = try container()
         let course = Course(name: "Fixture", colorHex: "#000000")
         container.mainContext.insert(course)
         try container.mainContext.save()
         let service = service(container, provider: transcriptProvider())
         let item = RemoteShiurItem(
-            shiurID: "1083921", title: "Individual shiur",
+            shiurID: shiurID, title: "Individual shiur",
             enclosureURL: URL(string: "https://example.test/audio.mp3")
         )
 
@@ -399,6 +400,7 @@ private final class TranscriptSubscriptionFixture: URLProtocol, @unchecked Senda
 
     override func startLoading() {
         let url = request.url!
+        var statusCode = 200
         let contentType: String
         let payload: String
         switch url.absoluteString {
@@ -419,23 +421,46 @@ private final class TranscriptSubscriptionFixture: URLProtocol, @unchecked Senda
             </channel></rss>
             """
         case "https://api.yutorah.org/transcriptions/shiur/1083921/vtt":
-            contentType = "text/vtt"
-            payload = "WEBVTT\r\n\r\n1\r\n00:00:03.020 --> 00:00:04.800\r\nGood evening.\r\n\r\n2\r\n00:00:07.259 --> 00:00:10.250\r\nשלום וברכה\r\n\r\n"
-        case "https://api.yutorah.org/transcriptions/shiur/1099881/vtt":
-            contentType = "text/vtt"
-            payload = "WEBVTT\r\n\r\n"
+            statusCode = 404
+            contentType = "text/plain"
+            payload = ""
+        case "https://api.yutorah.org/transcriptions/shiur/1083921":
+            contentType = "application/json"
+            payload = """
+            {"Id":76281,"ShiurId":1083921,"State":4,
+             "TranscriptionText":[{"word":"Raw","start":3.02,"end":4.8}],
+             "RefinedTranscription":\(Self.timedWords)}
+            """
+        case "https://api.yutorah.org/transcriptions/shiur/1083922":
+            contentType = "application/json"
+            payload = """
+            {"Id":76282,"ShiurId":1083922,"State":4,
+             "TranscriptionText":\(Self.timedWords),"RefinedTranscription":null}
+            """
+        case "https://api.yutorah.org/transcriptions/shiur/1099881":
+            contentType = "application/json"
+            payload = """
+            {"Id":61395,"ShiurId":1099881,"State":4,"TranscriptionText":[],"RefinedTranscription":[]}
+            """
         default:
             Issue.record("Transcript-only import made an unexpected request to \(url)")
             client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
             return
         }
         let response = HTTPURLResponse(
-            url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": contentType]
+            url: url, statusCode: statusCode, httpVersion: nil, headerFields: ["Content-Type": contentType]
         )!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(payload.utf8))
         client?.urlProtocolDidFinishLoading(self)
     }
+
+    private static let timedWords = """
+        [{"word":"Good","start":3.02,"end":3.5,"probability":0.99},
+         {"word":"evening.","start":3.6,"end":4.8,"probability":0.99},
+         {"word":"שלום","start":7.259,"end":8.4,"probability":0.99},
+         {"word":"וברכה","start":8.5,"end":10.25,"probability":0.99}]
+        """
 
     override func stopLoading() {}
 }

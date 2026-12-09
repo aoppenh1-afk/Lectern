@@ -259,19 +259,21 @@ final class YUTorahSourceProvider: ShiurSourceProvider, @unchecked Sendable {
 
     func fetchTranscript(shiurID: String) async throws -> [TranscriptSegment] {
         guard let id = Int(shiurID), id > 0 else { throw URLError(.badURL) }
-        let url = URL(string: "https://api.yutorah.org/transcriptions/shiur/\(id)/vtt")!
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        let url = URL(string: "https://api.yutorah.org/transcriptions/shiur/\(id)")!
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 25)
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         if http.statusCode == 404 || http.statusCode == 204 { throw TranscriptError.unavailable }
-        guard http.statusCode == 200, http.mimeType == "text/vtt",
-              let vtt = String(data: data, encoding: .utf8), vtt.hasPrefix("WEBVTT") else {
+        guard http.statusCode == 200,
+              let transcript = try? JSONDecoder().decode(TranscriptResponse.self, from: data) else {
             throw URLError(.badServerResponse)
         }
 
-        let segments = Self.transcriptSegments(from: vtt)
-        guard !segments.isEmpty else { throw TranscriptError.unavailable }
-        return segments
+        for words in [transcript.refinedTranscription, transcript.transcriptionText] {
+            if let segments = words?.compactMap(\.segment), !segments.isEmpty { return segments }
+        }
+        throw TranscriptError.unavailable
     }
 
     private enum TranscriptError: LocalizedError {
@@ -282,31 +284,26 @@ final class YUTorahSourceProvider: ShiurSourceProvider, @unchecked Sendable {
         }
     }
 
-    private static func transcriptSegments(from vtt: String) -> [TranscriptSegment] {
-        let normalized = vtt.replacingOccurrences(of: "\r\n", with: "\n")
-        let blocks = normalized.components(separatedBy: "\n\n")
-        return blocks.dropFirst().compactMap { block in
-            let lines = block.split(separator: "\n")
-            guard let first = lines.first else { return nil }
-            // The server adds a cue ID before each timing line.
-            let timingIndex = first.contains(" --> ") ? 0 : 1
-            guard lines.count > timingIndex + 1 else { return nil }
-            let times = lines[timingIndex].components(separatedBy: " --> ")
-            guard times.count == 2,
-                  let start = vttSeconds(times[0]), let end = vttSeconds(times[1]),
-                  end >= start else { return nil }
-            let text = lines.dropFirst(timingIndex + 1).joined(separator: " ")
-                .trimmingCharacters(in: .whitespaces)
-            guard !text.isEmpty else { return nil }
-            return TranscriptSegment(startSeconds: start, endSeconds: end, text: text)
-        }
-    }
+    private struct TranscriptResponse: Decodable {
+        let refinedTranscription: [Word]?
+        let transcriptionText: [Word]?
 
-    private static func vttSeconds(_ timestamp: String) -> Double? {
-        let parts = timestamp.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 3, let hours = UInt32(parts[0]),
-              let minutes = UInt8(parts[1]), minutes < 60,
-              let seconds = Double(parts[2]), seconds >= 0, seconds < 60 else { return nil }
-        return Double(hours) * 3600 + Double(minutes) * 60 + seconds
+        enum CodingKeys: String, CodingKey {
+            case refinedTranscription = "RefinedTranscription"
+            case transcriptionText = "TranscriptionText"
+        }
+
+        struct Word: Decodable {
+            let word: String?
+            let start: Double
+            let end: Double
+
+            var segment: TranscriptSegment? {
+                guard let text = word?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+                      start >= 0, Int(exactly: start.rounded()) != nil,
+                      end >= start, end.isFinite else { return nil }
+                return TranscriptSegment(startSeconds: start, endSeconds: end, text: text)
+            }
+        }
     }
 }
