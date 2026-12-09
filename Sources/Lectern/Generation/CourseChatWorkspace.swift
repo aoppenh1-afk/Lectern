@@ -18,6 +18,31 @@ struct CourseChatWorkspace: Sendable {
         let sha256: String
     }
 
+    struct NotesDraftFile {
+        static let completionMarker = "<!-- LECTERN_NOTES_COMPLETE -->"
+
+        let url: URL
+        var name: String { url.lastPathComponent }
+
+        init(in directory: URL) {
+            url = directory.appendingPathComponent("notes-draft-\(UUID().uuidString).md")
+        }
+
+        func completedMarkdown() throws -> String? {
+            let files = FileManager.default
+            guard files.fileExists(atPath: url.path) else { return nil }
+            let attributes = try files.attributesOfItem(atPath: url.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileReadUnknown, userInfo: [NSURLErrorKey: url])
+            }
+            let contents = try String(contentsOf: url, encoding: .utf8)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            let trailer = "\n" + Self.completionMarker
+            guard contents.hasSuffix(trailer) else { return nil }
+            return contents.dropLast(trailer.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     private struct Index: Codable {
         let course: String
         let sources: [Entry]

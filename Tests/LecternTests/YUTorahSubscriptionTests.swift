@@ -144,24 +144,15 @@ struct YUTorahSubscriptionTests {
     }
 
     @Test func testHebrewAndIDSearch() async {
-        let service = YUTorahSearchService()
-        let resultsByHebrew = await service.search(query: "בישול אחר בישול")
-        let foundHebrewShiur = resultsByHebrew.contains {
-            if case .shiur(let item) = $0 {
-                return item.shiurID == "1187085" || item.title.contains("בישול אחר בישול")
+        let service = makeYUTorahSearchFixture(response: "shiur")
+        for query in ["בישול אחר בישול", "1187085"] {
+            let results = await service.search(query: query)
+            let matches = results.contains {
+                guard case .shiur(let item) = $0 else { return false }
+                return item.shiurID == "1187085" && item.title == "Shiur #1 - בישול אחר בישול"
             }
-            return false
+            #expect(matches, "Expected the fixture's Hebrew shiur when searching for \(query)")
         }
-        #expect(foundHebrewShiur, "Expected to find Shiur #1 - בישול אחר בישול when searching in Hebrew")
-
-        let resultsByID = await service.search(query: "1187085")
-        let foundIDShiur = resultsByID.contains {
-            if case .shiur(let item) = $0 {
-                return item.shiurID == "1187085"
-            }
-            return false
-        }
-        #expect(foundIDShiur, "Expected to find Shiur 1187085 when searching by ID")
     }
 
     @Test func testResolveTeacherAndCollectionURL() {
@@ -787,58 +778,58 @@ struct YUTorahSubscriptionTests {
 }
 
 
-struct YUTorahFreshInstallSearchTests {
-    private func service(response: String = "empty") -> YUTorahSearchService {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [YUTorahSearchFixtureProtocol.self]
-        configuration.httpAdditionalHeaders = ["X-Lectern-Test-Response": response]
-        return YUTorahSearchService(
-            searchIndex: YUTorahSearchIndex(cacheFileURL: FileManager.default.temporaryDirectory
-                .appendingPathComponent(UUID().uuidString).appendingPathComponent("index.json")),
-            session: URLSession(configuration: configuration)
-        )
-    }
+private func makeYUTorahSearchFixture(response: String = "empty") -> YUTorahSearchService {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [YUTorahSearchFixtureProtocol.self]
+    configuration.httpAdditionalHeaders = ["X-Lectern-Test-Response": response]
+    return YUTorahSearchService(
+        searchIndex: YUTorahSearchIndex(cacheFileURL: FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("index.json")),
+        session: URLSession(configuration: configuration)
+    )
+}
 
+struct YUTorahFreshInstallSearchTests {
     @Test func emptyRemoteSearchStillFindsRosensweigWithoutCache() async {
-        let results = await service().searchStructured(query: "Rabbi Rosensweig")
+        let results = await makeYUTorahSearchFixture().searchStructured(query: "Rabbi Rosensweig")
         #expect(results.teachers.contains { $0.id == 80146 })
         #expect(!results.isEmpty)
         #expect(results.activeTeacher == nil)
     }
 
     @Test func matchingTeacherDoesNotAutomaticallyBecomeAFilter() async {
-        let results = await service(response: "teacher").searchStructured(query: "Rabbi Rosensweig")
+        let results = await makeYUTorahSearchFixture(response: "teacher").searchStructured(query: "Rabbi Rosensweig")
         #expect(results.teachers.contains { $0.id == 80146 })
         #expect(results.activeTeacher == nil)
     }
 
     @Test func connectionFailureIsVisibleAndKeepsTeacherSuggestions() async {
-        let results = await service(response: "offline").searchStructured(query: "Rabbi Rosensweig")
+        let results = await makeYUTorahSearchFixture(response: "offline").searchStructured(query: "Rabbi Rosensweig")
         #expect(results.failureMessage != nil)
         #expect(results.teachers.contains { $0.id == 80146 })
         #expect(results.activeTeacher == nil)
     }
 
     @Test func filteredConnectionFailureDoesNotReturnUnfilteredSuggestions() async {
-        let results = await service(response: "offline").searchStructured(query: "Rabbi Rosensweig", teacherID: 80153)
+        let results = await makeYUTorahSearchFixture(response: "offline").searchStructured(query: "Rabbi Rosensweig", teacherID: 80153)
         #expect(results.failureMessage != nil)
         #expect(results.teachers.isEmpty)
         #expect(results.shiurim.isEmpty)
     }
 
     @Test func validEmptySearchIsNotAConnectionFailure() async {
-        let results = await service().searchStructured(query: "unmatched-topic-123456789")
+        let results = await makeYUTorahSearchFixture().searchStructured(query: "unmatched-topic-123456789")
         #expect(results.failureMessage == nil)
         #expect(results.isEmpty)
     }
 
     @Test func explicitTeacherFilterIsPreserved() async {
-        let results = await service(response: "teacher").searchStructured(query: "", teacherID: 80146)
+        let results = await makeYUTorahSearchFixture(response: "teacher").searchStructured(query: "", teacherID: 80146)
         #expect(results.activeTeacher?.id == 80146)
     }
 
     @Test func emptyFilteredSearchDoesNotSuggestUnrelatedTeachers() async {
-        let results = await service().searchStructured(query: "Rabbi Rosensweig", teacherID: 80153)
+        let results = await makeYUTorahSearchFixture().searchStructured(query: "Rabbi Rosensweig", teacherID: 80153)
         #expect(results.teachers.isEmpty)
     }
 }
@@ -847,14 +838,23 @@ private final class YUTorahSearchFixtureProtocol: URLProtocol, @unchecked Sendab
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
-        if request.value(forHTTPHeaderField: "X-Lectern-Test-Response") == "offline" {
+        let payload: String
+        switch request.value(forHTTPHeaderField: "X-Lectern-Test-Response") {
+        case "offline":
             client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
             return
-        }
-        let payload: String
-        if request.value(forHTTPHeaderField: "X-Lectern-Test-Response") == "teacher" {
+        case "teacher":
             payload = #"{"response":{"numFound":3527,"docs":[]},"facet_counts":{"facet_fields":{"teachers":[{"TeacherId":80146,"TeacherName":"Rabbi Michael Rosensweig","Match":3527}]}}}"#
-        } else {
+        case "shiur":
+            guard let url = request.url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+                  components.host == "api.yutorah.org", components.path == "/search",
+                  let query = components.queryItems?.first(where: { $0.name == "searchTerm" })?.value,
+                  ["בישול אחר בישול", "1187085"].contains(query) else {
+                client?.urlProtocol(self, didFailWithError: URLError(.unsupportedURL))
+                return
+            }
+            payload = #"{"response":{"numFound":1,"docs":[{"shiurid":1187085,"shiurtitle":"Shiur #1 - בישול אחר בישול"}]}}"#
+        default:
             payload = #"{"response":{"numFound":0,"docs":[]}}"#
         }
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200,
